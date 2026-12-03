@@ -1,0 +1,18 @@
+# Local credentials -- never commit these
+.env
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Generated data is large and reproducible; keep folder placeholders only
+data/raw/*
+!data/raw/.gitkeep
+data/clean/*
+!data/clean/.gitkeep
+data/rejects/*
+!data/rejects/.gitkeep
+
+# Logs
+*.log
