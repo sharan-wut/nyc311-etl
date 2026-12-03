@@ -1,16 +1,18 @@
 """
-Central configuration for the NYC 311 + weather ETL pipeline.
+Central configuration for the NYC 311 ETL pipeline.
 
 Everything that a student or grader might want to change lives here:
 the date window, file locations, the NYC bounding box, and the SLA
 threshold. Keeping these values in one place makes the pipeline easy
 to re-run for a different time period.
+
+The NYC 311 Socrata endpoint is public and works without an API key.
+PostgreSQL connection values are read from environment variables so no
+credential file is required by the project.
 """
 
 from pathlib import Path
 import os
-
-from dotenv import load_dotenv
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -23,16 +25,10 @@ REJECTS_DIR = DATA_DIR / "rejects"
 CHARTS_DIR = BASE_DIR / "charts"
 
 # ---------------------------------------------------------------------------
-# Credentials
+# PostgreSQL connection
 # ---------------------------------------------------------------------------
-# load_dotenv reads the .env file in the project folder. We never hard-code
-# the NYC app token; a blank token is allowed (the API is slower and may
-# rate-limit sooner, so extract.py prints a warning).
-load_dotenv(BASE_DIR / ".env")
-NYC_APP_TOKEN = os.getenv("NYC_APP_TOKEN", "").strip()
-
-# Postgres connection values are read from .env as well. They are stored as
-# a dictionary so load.py can pass them straight to psycopg2.connect(**...).
+# Set these environment variables if your local database is different from
+# the defaults below. No .env file is needed.
 PG_CONFIG = {
     "host": os.getenv("PGHOST", "localhost"),
     "port": os.getenv("PGPORT", "5432"),
@@ -63,7 +59,6 @@ NYC_LON_MAX = -73.70
 # API settings
 # ---------------------------------------------------------------------------
 NYC_311_URL = "https://data.cityofnewyork.us/resource/erm2-nwe9.json"
-WEATHER_URL = "https://archive-api.open-meteo.com/v1/archive"
 
 # The Socrata API returns at most this many rows per request for our account.
 PAGE_LIMIT = 50000
@@ -84,17 +79,6 @@ NYC_311_COLUMNS = [
     "latitude",
     "longitude",
     "open_data_channel_type",
-]
-
-# Open-Meteo needs one fixed point; Midtown Manhattan is a reasonable proxy
-# for the whole city for a first-pass weather comparison.
-NYC_LATITUDE = 40.7128
-NYC_LONGITUDE = -74.0060
-NYC_TIMEZONE = "America/New_York"
-WEATHER_DAILY_VARIABLES = [
-    "temperature_2m_max",
-    "temperature_2m_min",
-    "precipitation_sum",
 ]
 
 

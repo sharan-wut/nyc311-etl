@@ -1,5 +1,5 @@
 -- queries.sql
--- Eight business questions for the NYC 311 + weather star schema.
+-- Eight business questions for the NYC 311 star schema.
 -- Run from psql with:  \i queries.sql
 -- Each query is preceded by the business question, SQL technique, and the
 -- meaning of the result for an agency manager.
@@ -184,60 +184,35 @@ ORDER BY sla_breach_rate_pct DESC;
 
 
 -- ===========================================================================
--- Q7. Does weather affect complaint volume?
--- Technique: daily aggregation + JOIN to fact_weather_daily + GROUP BY
---            rainy/dry days and temperature bands, combined with UNION ALL.
--- Manager takeaway: if complaints rise on rainy or cold days, the agency can
--- pre-position crews and schedule preventive maintenance before bad weather.
+-- Q7. Which high-volume complaint types have the largest unresolved backlog?
+-- Technique: CTE for the citywide open-rate baseline + JOIN + GROUP BY +
+--            HAVING with conditional COUNT().
+-- Manager takeaway: a high open-rate means demand is arriving faster than the
+-- agency can close it. These types are backlog risks even if their closed-case
+-- resolution times look acceptable elsewhere.
 -- ===========================================================================
-WITH daily AS (
+WITH citywide AS (
     SELECT
-        created_date_only,
-        COUNT(*) AS complaint_count
+        100.0 * COUNT(*) FILTER (WHERE closed_at IS NULL) / COUNT(*) AS open_rate_pct
     FROM fact_requests
-    GROUP BY created_date_only
-),
-joined AS (
-    SELECT
-        d.created_date_only,
-        d.complaint_count,
-        w.precipitation_mm,
-        w.temp_max_c
-    FROM daily AS d
-    JOIN fact_weather_daily AS w
-        ON d.created_date_only = w.weather_date
-),
-rain_comparison AS (
-    SELECT
-        CASE WHEN precipitation_mm > 0 THEN 'Rainy day' ELSE 'Dry day' END AS category,
-        COUNT(*) AS days,
-        ROUND(AVG(complaint_count)::numeric, 1) AS avg_daily_complaints
-    FROM joined
-    GROUP BY CASE WHEN precipitation_mm > 0 THEN 'Rainy day' ELSE 'Dry day' END
-),
-temperature_comparison AS (
-    SELECT
-        CASE
-            WHEN temp_max_c < 10 THEN 'Cold (<10C)'
-            WHEN temp_max_c <= 18 THEN 'Mild (10-18C)'
-            ELSE 'Warm (>18C)'
-        END AS category,
-        COUNT(*) AS days,
-        ROUND(AVG(complaint_count)::numeric, 1) AS avg_daily_complaints
-    FROM joined
-    GROUP BY
-        CASE
-            WHEN temp_max_c < 10 THEN 'Cold (<10C)'
-            WHEN temp_max_c <= 18 THEN 'Mild (10-18C)'
-            ELSE 'Warm (>18C)'
-        END
 )
-SELECT 'Rain vs dry' AS comparison, category, days, avg_daily_complaints
-FROM rain_comparison
-UNION ALL
-SELECT 'Temperature band', category, days, avg_daily_complaints
-FROM temperature_comparison
-ORDER BY comparison, category;
+SELECT
+    ct.complaint_type,
+    COUNT(*) AS total_requests,
+    COUNT(*) FILTER (WHERE fr.closed_at IS NULL) AS open_requests,
+    ROUND(
+        100.0 * COUNT(*) FILTER (WHERE fr.closed_at IS NULL) / COUNT(*),
+        2
+    ) AS open_rate_pct,
+    ROUND((SELECT open_rate_pct FROM citywide)::numeric, 2) AS citywide_open_rate_pct
+FROM fact_requests AS fr
+JOIN dim_complaint_type AS ct
+    ON fr.complaint_type_id = ct.complaint_type_id
+GROUP BY ct.complaint_type
+HAVING COUNT(*) >= 1000
+   AND 100.0 * COUNT(*) FILTER (WHERE fr.closed_at IS NULL) / COUNT(*)
+       > (SELECT open_rate_pct FROM citywide)
+ORDER BY open_rate_pct DESC;
 
 
 -- ===========================================================================

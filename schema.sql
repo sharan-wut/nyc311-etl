@@ -1,10 +1,9 @@
 -- schema.sql
--- Star schema for the NYC 311 + weather project.
+-- Star schema for the NYC 311 project.
 -- The pipeline is a full refresh: dropping and recreating makes reruns
 -- deterministic and prevents duplicate rows during development.
 
 DROP TABLE IF EXISTS fact_requests CASCADE;
-DROP TABLE IF EXISTS fact_weather_daily CASCADE;
 DROP TABLE IF EXISTS dim_complaint_type CASCADE;
 DROP TABLE IF EXISTS dim_borough CASCADE;
 DROP TABLE IF EXISTS dim_agency CASCADE;
@@ -52,13 +51,6 @@ CREATE TABLE fact_requests (
     sla_breach             BOOLEAN,
     is_outlier             BOOLEAN,
     created_date_only      DATE
-);
-
-CREATE TABLE fact_weather_daily (
-    weather_date     DATE PRIMARY KEY,
-    temp_max_c       DOUBLE PRECISION,
-    temp_min_c       DOUBLE PRECISION,
-    precipitation_mm DOUBLE PRECISION
 );
 
 -- These indexes support the date-range, borough, complaint-type, and agency

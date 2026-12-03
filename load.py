@@ -56,11 +56,6 @@ TABLES_TO_LOAD = [
         ],
         "requests_clean.csv",
     ),
-    (
-        "fact_weather_daily",
-        ["weather_date", "temp_max_c", "temp_min_c", "precipitation_mm"],
-        "weather_daily.csv",
-    ),
 ]
 
 

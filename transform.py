@@ -350,51 +350,8 @@ def attach_dimension_keys(
     return facts, agency_dim, borough_dim, complaint_dim
 
 
-def clean_weather() -> pd.DataFrame:
-    """Flatten Open-Meteo's daily arrays into one row per date."""
-    weather_path = config.RAW_DIR / "weather.json"
-    if not weather_path.exists():
-        raise FileNotFoundError(
-            f"{weather_path} not found. Run extract.py first."
-        )
-
-    with open(weather_path, "r", encoding="utf-8") as file:
-        payload = json.load(file)
-
-    daily = payload.get("daily", {})
-    required_fields = [
-        "time",
-        "temperature_2m_max",
-        "temperature_2m_min",
-        "precipitation_sum",
-    ]
-    missing_fields = [field for field in required_fields if field not in daily]
-    if missing_fields:
-        raise ValueError(f"Weather response missing fields: {missing_fields}")
-
-    weather = pd.DataFrame(
-        {
-            "weather_date": pd.to_datetime(daily["time"]).strftime("%Y-%m-%d"),
-            "temp_max_c": pd.to_numeric(daily["temperature_2m_max"], errors="coerce"),
-            "temp_min_c": pd.to_numeric(daily["temperature_2m_min"], errors="coerce"),
-            "precipitation_mm": pd.to_numeric(
-                daily["precipitation_sum"], errors="coerce"
-            ),
-        }
-    )
-
-    # Open-Meteo returns Celsius and millimetres by default. This check makes
-    # that assumption visible if the API ever changes its defaults.
-    units = payload.get("daily_units", {})
-    if units.get("temperature_2m_max") not in (None, "°C"):
-        raise ValueError(f"Expected Celsius weather data, got {units}")
-
-    return weather
-
-
 def export_outputs(
     facts: pd.DataFrame,
-    weather: pd.DataFrame,
     rejected: pd.DataFrame,
     agency_dim: pd.DataFrame,
     borough_dim: pd.DataFrame,
@@ -431,7 +388,6 @@ def export_outputs(
         }
     )
     fact_export.to_csv(config.CLEAN_DIR / "requests_clean.csv", index=False)
-    weather.to_csv(config.CLEAN_DIR / "weather_daily.csv", index=False)
     agency_dim.to_csv(config.CLEAN_DIR / "dim_agency.csv", index=False)
     borough_dim.to_csv(config.CLEAN_DIR / "dim_borough.csv", index=False)
     complaint_dim.to_csv(config.CLEAN_DIR / "dim_complaint_type.csv", index=False)
@@ -447,7 +403,6 @@ def print_data_quality_report(
     rejected: pd.DataFrame,
     clean: pd.DataFrame,
     duplicates_removed: int,
-    weather: pd.DataFrame,
 ) -> None:
     """Print a compact report that is easy to read during a demo."""
     print("\n" + "=" * 72)
@@ -487,18 +442,14 @@ def print_data_quality_report(
     print(f"  Other status group:       {int((clean['status_group'] == 'Other').sum()):>10,}")
     print(f"  SLA breaches (>72h):      {int((clean['sla_breach'] == True).sum()):>10,}")
     print(f"  Extreme outliers flagged: {int(clean['is_outlier'].sum()):>10,}")
-
-    print("\nWeather null counts:")
-    for column in ["weather_date", "temp_max_c", "temp_min_c", "precipitation_mm"]:
-        print(f"  {column:<28} {int(weather[column].isna().sum()):>10,}")
     print("=" * 72)
 
 
 # ---------------------------------------------------------------------------
 # Chart generation
 # ---------------------------------------------------------------------------
-def make_charts(clean: pd.DataFrame, weather: pd.DataFrame) -> None:
-    """Create four static PNGs aimed at a non-technical agency audience."""
+def make_charts(clean: pd.DataFrame) -> None:
+    """Create three static PNGs aimed at a non-technical agency audience."""
     config.ensure_directories()
     grid_style = {"linestyle": "--", "alpha": 0.4}
 
@@ -556,33 +507,7 @@ def make_charts(clean: pd.DataFrame, weather: pd.DataFrame) -> None:
     fig.savefig(config.CHARTS_DIR / "03_daily_complaint_trend.png", dpi=150)
     plt.close(fig)
 
-    # 4. Daily complaints vs. daily maximum temperature.
-    weather_for_plot = weather.copy()
-    daily_for_plot = pd.DataFrame(
-        {
-            "weather_date": daily.index.strftime("%Y-%m-%d"),
-            "complaint_count": daily.values,
-        }
-    )
-    scatter_data = daily_for_plot.merge(weather_for_plot, on="weather_date", how="inner")
-    fig, ax = plt.subplots(figsize=(9, 5))
-    ax.scatter(
-        scatter_data["temp_max_c"],
-        scatter_data["complaint_count"],
-        color="#7c3aed",
-        alpha=0.7,
-        edgecolors="white",
-        linewidths=0.5,
-    )
-    ax.set_title("Daily 311 Complaints vs. Daily Maximum Temperature")
-    ax.set_xlabel("Daily maximum temperature (°C)")
-    ax.set_ylabel("Complaints per day")
-    ax.grid(**grid_style)
-    fig.tight_layout()
-    fig.savefig(config.CHARTS_DIR / "04_complaints_vs_max_temp.png", dpi=150)
-    plt.close(fig)
-
-    print(f"Saved 4 charts to {config.CHARTS_DIR}")
+    print(f"Saved 3 charts to {config.CHARTS_DIR}")
 
 
 # ---------------------------------------------------------------------------
@@ -606,31 +531,25 @@ def transform_all() -> None:
     print("Adding derived columns...")
     clean = add_derived_columns(accepted)
 
-    print("Cleaning weather data...")
-    weather = clean_weather()
-
     print("Building dimensions and attaching foreign keys...")
     facts, agency_dim, borough_dim, complaint_dim = attach_dimension_keys(clean)
 
     print("Exporting CSV files...")
     export_outputs(
         facts,
-        weather,
         rejected,
         agency_dim,
         borough_dim,
         complaint_dim,
     )
 
-    print_data_quality_report(
-        raw, rejected, facts, duplicates_removed, weather
-    )
-    make_charts(facts, weather)
+    print_data_quality_report(raw, rejected, facts, duplicates_removed)
+    make_charts(facts)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Clean raw NYC 311 and weather data and build CSV outputs."
+        description="Clean raw NYC 311 data and build CSV outputs."
     )
     parser.parse_args()
     transform_all()

@@ -1,14 +1,11 @@
 """
 extract.py -- Stage 1 of the NYC 311 ETL pipeline.
 
-Downloads two real APIs and stores their responses exactly as received:
+Downloads real NYC 311 Service Requests from the public Socrata API and stores
+each page exactly as received. The raw JSON files are the pipeline's "source of
+truth", so transformation can be re-run without touching the network.
 
-1. NYC 311 Service Requests (Socrata), paginated 50,000 rows at a time.
-2. Open-Meteo daily weather for the same date window.
-
-The raw JSON files are the pipeline's "source of truth". Transformation can
-be re-run without touching the network, which is important while developing
-and demonstrating the project.
+The NYC 311 endpoint is public and does not require an API key or .env file.
 """
 
 import argparse
@@ -44,16 +41,6 @@ def build_session() -> requests.Session:
     session.mount("https://", adapter)
     session.mount("http://", adapter)
     session.headers.update({"User-Agent": "nyc311-etl-course-project/1.0"})
-
-    if config.NYC_APP_TOKEN:
-        # The token is sent as a header, never placed in the URL or the code.
-        session.headers.update({"X-App-Token": config.NYC_APP_TOKEN})
-    else:
-        print(
-            "WARNING: NYC_APP_TOKEN is blank. Running without an app token; "
-            "the API may be slower and rate-limit sooner."
-        )
-
     return session
 
 
@@ -156,49 +143,14 @@ def extract_311(session: requests.Session, force: bool = False) -> None:
     print(f"Finished 311 download: {total_rows:,} raw rows in {page_number} pages.")
 
 
-def fetch_weather(session: requests.Session) -> None:
-    """Download the Open-Meteo daily archive response as untouched JSON."""
-    params = {
-        "latitude": config.NYC_LATITUDE,
-        "longitude": config.NYC_LONGITUDE,
-        "timezone": config.NYC_TIMEZONE,
-        "start_date": config.START_DATE,
-        "end_date": config.END_DATE,
-        "daily": ",".join(config.WEATHER_DAILY_VARIABLES),
-    }
-
-    response = session.get(config.WEATHER_URL, params=params, timeout=(15, 60))
-    response.raise_for_status()
-    weather_path = config.RAW_DIR / "weather.json"
-    weather_path.write_bytes(response.content)
-
-    payload = response.json()
-    day_count = len(payload.get("daily", {}).get("time", []))
-    print(f"Saved weather data for {day_count} days to {weather_path.name}.")
-
-
-def extract_weather(session: requests.Session, force: bool = False) -> None:
-    """Download weather unless a saved raw file already exists."""
-    config.ensure_directories()
-    weather_path = config.RAW_DIR / "weather.json"
-
-    if weather_path.exists() and not force:
-        print("Raw weather data already exists. Skipping weather download.")
-        return
-
-    print("Starting Open-Meteo weather download...")
-    fetch_weather(session)
-
-
 def extract_all(force: bool = False) -> None:
-    """Run both extraction steps with a single shared HTTP session."""
+    """Run the NYC 311 download with a retry-enabled HTTP session."""
     session = build_session()
     extract_311(session, force=force)
-    extract_weather(session, force=force)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Download raw NYC 311 and weather data.")
+    parser = argparse.ArgumentParser(description="Download raw NYC 311 data.")
     parser.add_argument(
         "--force",
         action="store_true",

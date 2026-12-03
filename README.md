@@ -1,33 +1,30 @@
 # NYC 311 ETL Pipeline — Crew & Staffing Analytics
 
 A beginner-friendly, end-to-end ETL project for a university data engineering
-course. It downloads real NYC 311 service-request data and real New York
-weather data, cleans and validates it with pandas, loads a PostgreSQL star
-schema with `COPY`, and answers eight operational business questions in SQL.
+course. It downloads real NYC 311 service-request data from a public API, cleans
+and validates it with pandas, loads a PostgreSQL star schema with `COPY`, and
+answers eight operational business questions in SQL.
 
 There is deliberately **no frontend or dashboard**. The deliverable is a
-reproducible pipeline and the analysis behind it.
+reproducible pipeline and the analysis behind it. The project uses **one real
+API** only: the NYC 311 Socrata endpoint. It needs no API key and no `.env`
+file.
 
 ---
 
 ## 1. Business Problem & Value
 
 A New York City agency has a limited number of field staff. It needs to decide
-where crews and phone/intake staff should go next. This project combines two
-real datasets:
+where crews and phone/intake staff should go next. NYC 311 service requests
+show what residents reported, when they reported it, where it happened, which
+agency owns it, and how long it took to close.
 
-* **NYC 311 Service Requests** show what residents reported, when they
-  reported it, where it happened, which agency owns it, and how long it took
-  to close.
-* **Open-Meteo daily weather** adds temperature and precipitation context for
-  the same dates.
-
-Together they answer practical questions:
+The data answers practical questions:
 
 * Which borough/complaint combinations take longest to resolve?
 * Which high-volume complaint types consistently miss the 72-hour target?
+* Which complaint types are accumulating the largest unresolved backlog?
 * When does demand peak during the day, and which days are unusually busy?
-* Do rain or temperature changes actually move complaint volume?
 * Which agencies need capacity or process help?
 
 The value is **targeted staffing**: move crews toward slow, high-volume
@@ -39,27 +36,27 @@ large enough to require intervention.
 ## 2. Architecture
 
 ```text
-NYC 311 Socrata API  ─┐
-                      ├──> data/raw/311_page_*.json ──┐
-Open-Meteo Archive ───┘    data/raw/weather.json      │
-                                                       ▼
-                                                  transform.py
-                                                       │
-              ┌────────────────────────────────────────┼─────────────────────┐
-              ▼                                        ▼                     ▼
-      data/clean/*.csv                     data/rejects/*.csv          charts/*.png
-      (facts + dimensions)                 (invalid rows)              (4 static PNGs)
-              │
-              ▼
-        load.py  ── runs schema.sql (DROP/CREATE) ── COPY ... FROM STDIN
-              │
-              ▼
-   PostgreSQL star schema:
-   dim_agency, dim_borough, dim_complaint_type
-   fact_requests, fact_weather_daily
-              │
-              ▼
-        queries.sql  ── 8 analytical business queries
+NYC 311 Socrata API
+        │
+        ▼
+data/raw/311_page_*.json
+        │
+        ▼
+transform.py
+        │
+        ├──> data/clean/*.csv        (facts + dimensions)
+        ├──> data/rejects/*.csv      (invalid rows)
+        └──> charts/*.png            (3 static charts)
+        │
+        ▼
+load.py  ── runs schema.sql (DROP/CREATE) ── COPY ... FROM STDIN
+        │
+        ▼
+PostgreSQL star schema:
+dim_agency, dim_borough, dim_complaint_type, fact_requests
+        │
+        ▼
+queries.sql  ── 8 analytical business queries
 ```
 
 Stage order is controlled by `run_pipeline.py`:
@@ -92,7 +89,6 @@ commented in `transform.py`.
 | Text standardization | Trim; title-case type/descriptor/agency name/channel; upper-case agency code and borough; fill missing descriptor/type with `Not Specified` | Prevents `"Noise"`, `"NOISE"`, and `" Noise "` from splitting the same category. |
 | Borough placeholders | `UNSPECIFIED`, `NULL`, blank -> `UNKNOWN` | Keeps every fact row joinable to a borough dimension row. |
 | `UNKNOWN` dimension members | Explicit ID `0` in `dim_agency` and `dim_borough` | Foreign keys are never `NULL`, so an `INNER JOIN` cannot silently drop rows. |
-| Weather units | Celsius and millimetres; verify daily fields are non-null | Open-Meteo defaults to these units; the check makes the assumption visible. |
 
 ### Why bad timestamps are rejected but bad coordinates are not
 
@@ -116,8 +112,6 @@ fact_requests(unique_key, created_at, closed_at,
               agency_id, borough_id, complaint_type_id,
               status, status_group, channel, zip, lat/lon,
               resolution_hours, time features, SLA, outlier flag)
-
-fact_weather_daily(weather_date, temp_max_c, temp_min_c, precipitation_mm)
 ```
 
 **Why separate dimensions from facts?**
@@ -135,13 +129,6 @@ an `INNER JOIN` drop that request without warning. ID `0` keeps the row, makes
 the unknown volume explicit, and preserves totals. The pipeline also stops with
 an error if any lookup fails, so silent row loss is not possible.
 
-**Why weather is a fact table, not a dimension?**
-
-Weather is a daily measurement with numeric values (temperature and
-precipitation) that we aggregate and compare against complaint counts. It is
-not a descriptive label attached to a request, so a separate daily fact table
-is the cleanest model.
-
 Indexes are created on `created_date_only`, `borough_id`,
 `complaint_type_id`, and `agency_id` because those are the columns used by the
 date, borough, complaint-type, and agency queries.
@@ -155,8 +142,9 @@ date, borough, complaint-type, and agency queries.
 | Refresh strategy | Full refresh with `DROP TABLE ... CASCADE` and recreate | The study window is a fixed two months. A full refresh is simple, reproducible, and eliminates duplicate-load risk during testing. An incremental `UPSERT` would require watermarks, change detection, and more failure modes for no benefit here. |
 | Bulk loading | `COPY ... FROM STDIN WITH CSV HEADER` via `io.StringIO` | `COPY` streams data directly into PostgreSQL. Row-by-row `INSERT` would be dramatically slower for a 679k-row fact table and would make reruns painful. |
 | Raw data reuse | Skip API download when raw files exist; `--force` re-downloads | Transformation and SQL tuning can be repeated quickly without hitting the public API. |
-| Library choice | `requests`, `python-dotenv`, `pandas`, `matplotlib`, `psycopg2` only | These are standard teaching libraries. No scraping, ORM, or wrapper frameworks hide the logic. |
+| Library choice | `requests`, `pandas`, `matplotlib`, `psycopg2` only | These are standard teaching libraries. No scraping, ORM, or wrapper frameworks hide the logic. |
 | Pagination | `$limit=50000`, `$offset`, deterministic `$order=created_date, unique_key` | A stable order prevents rows from being skipped or duplicated between pages. |
+| Credentials | No API key; PostgreSQL values read from environment variables | The 311 endpoint is public, so the project needs no secret file. Database credentials stay out of source control. |
 
 **Full-refresh trade-off:** it is not appropriate for a live production feed
 that must preserve history. For a fixed, reproducible course project it is the
@@ -171,9 +159,8 @@ rows are rejected before they reach the database.
 ## 6. Query Findings (from the actual run)
 
 **Dataset loaded:** 679,058 clean requests; 593,144 have a closure timestamp;
-85,914 remain open; 61 weather days. Citywide average resolution is **61.5
-hours**, median is **5.1 hours**, and **21.05%** of closed requests exceed 72
-hours.
+85,914 remain open. Citywide average resolution is **61.5 hours**, median is
+**5.1 hours**, and **21.05%** of closed requests exceed 72 hours.
 
 **Q1 — Top 20 slowest borough + complaint pairs.**
 The unfiltered ranking is dominated by very small categories: for example,
@@ -218,13 +205,13 @@ by DCWP 56.43%, DPR 53.86%, and **HPD 52.77%** (68,917 of 130,587). NYPD is at
 the biggest absolute problem because of its very large volume, even though its
 percentage is below DOHMH's.
 
-**Q7 — Weather impact.**
-Rainy days averaged **10,671.7** complaints versus **11,356.7** on dry days —
-about 6% *lower* on rainy days, not higher. Temperature bands were close:
-Cold (<10°C) 11,388.0, Mild (10–18°C) 11,120.8, Warm (>18°C) 11,094.9. In this
-two-month window, weather is not a strong standalone driver of complaint
-volume. The result is a useful "negative finding": do not build the staffing
-plan around rain alone.
+**Q7 — High-volume complaint types with the largest unresolved backlog.**
+The citywide open rate is **12.65%**. The biggest backlog risks are
+**For Hire Vehicle Complaint 99.29% open** (3,341 of 3,365), Taxi Complaint
+98.80% (1,729 of 1,750), Root/Sewer/Sidewalk Condition 98.49% (1,764 of 1,791),
+**Food Establishment 92.69%** (2,396 of 2,585), and Smoking or Vaping 77.40%
+(1,055 of 1,363). Food Establishment is both slow and overwhelmingly still
+open, making it the clearest combined backlog and resolution-time problem.
 
 **Q8 — Busiest hour per borough.**
 The peak intake hour is **10:00** for Brooklyn (13,938 complaints), Manhattan
@@ -240,8 +227,8 @@ later at **11:00** (8,020). Intake and field shifts should be fully staffed by
   and school schedules in this window may not represent summer or spring.
 * **311 is reported demand, not true incidence:** under-reporting varies by
   neighborhood, language, and trust in government.
-* **One weather point for five boroughs:** Open-Meteo uses a single coordinate
-  (Midtown Manhattan). Coastal or northern boroughs may differ.
+* **Single-source data:** the pipeline uses 311 records only. It cannot test
+  external demand drivers or establish causal explanations for volume changes.
 * **Open tickets are excluded from resolution averages:** that is deliberate to
   avoid inflating durations, but it means the averages describe completed work,
   not current backlog age.
@@ -261,23 +248,22 @@ later at **11:00** (8,020). Intake and field shifts should be fully staffed by
 ### 0:00–1:00 — Problem & Architecture
 
 "An NYC agency has limited field staff and needs to know where to send them. I
-combined two real APIs: NYC 311 service requests and Open-Meteo weather for
-October–November 2026. The pipeline is extract → transform → load → query:
-raw JSON lands in `data/raw`, pandas cleans and rejects bad records, four charts
-and dimension/fact CSVs are written, and `load.py` bulk-loads a Postgres star
-schema with `COPY`. There is no dashboard — the value is the reproducible
-pipeline and the SQL analysis."
+used one real API: NYC 311 service requests for October–November 2026. The
+pipeline is extract → transform → load → query: raw JSON lands in `data/raw`,
+pandas cleans and rejects bad records, three charts and dimension/fact CSVs are
+written, and `load.py` bulk-loads a Postgres star schema with `COPY`. There is
+no dashboard — the value is the reproducible pipeline and the SQL analysis."
 
 ### 1:00–2:30 — Extraction & Cleaning Decisions
 
 "Extraction paginated 679,598 raw requests in 14 pages of 50,000, using a stable
-order on created date and unique key so no rows were skipped. Weather added 61
-days. In cleaning, I rejected 540 rows where the close time was before the
-create time — impossible negative durations. I did **not** reject bad GPS; I
-nulled the coordinates and kept the request, because borough and agency counts
-are still useful. I kept open tickets but set resolution hours to `NULL` so they
-do not inflate averages. That left 679,058 clean requests. The data-quality
-report shows every reject reason and null count."
+order on created date and unique key so no rows were skipped. In cleaning, I
+rejected 540 rows where the close time was before the create time — impossible
+negative durations. I did **not** reject bad GPS; I nulled the coordinates and
+kept the request, because borough and agency counts are still useful. I kept
+open tickets but set resolution hours to `NULL` so they do not inflate averages.
+That left 679,058 clean requests. The data-quality report shows every reject
+reason and null count."
 
 ### 2:30–4:00 — Star Schema & Key SQL Findings
 
@@ -285,23 +271,23 @@ report shows every reject reason and null count."
 the fact table stores the event and measures. ID 0 `UNKNOWN` prevents inner
 joins from silently dropping rows. The main findings: citywide average
 resolution is 61.5 hours, but high-volume types like Unsanitary Condition
-average 244 hours. Food Establishment is a top-five slow type in every borough.
-HPD had 68,917 late requests, and DOHMH had the highest breach rate at 66.3%.
-Demand peaks at 10 a.m. in four boroughs and 11 a.m. in the Bronx, and the
-7-day average rose to about 12,162 complaints/day by November 18. Rainy days
-were actually slightly quieter, so weather alone is not a strong staffing
-driver."
+average 244 hours. Food Establishment is a top-five slow type in every borough
+and is still open 92.7% of the time. HPD had 68,917 late requests, and DOHMH
+had the highest breach rate at 66.3%. Demand peaks at 10 a.m. in four boroughs
+and 11 a.m. in the Bronx, and the 7-day average rose to about 12,162
+complaints/day by November 18."
 
 ### 4:00–5:00 — Limitations & Wrap-up
 
 "This is one autumn window, based on reported complaints rather than true
-incident rates, with one weather point for the whole city. Open tickets are
-excluded from resolution averages, and unfiltered top-N rankings can be noisy
-when categories have very few requests — which is why the high-volume query uses
-a 1,000-request threshold. The takeaway for the agency is to target
-high-volume housing and food-establishment workflows, staff intake around
-10 a.m., and use flexible holiday-week capacity. Thank you — I'm happy to take
-questions about the design trade-offs."
+incident rates. The pipeline is single-source, so it cannot prove external
+causes of demand changes. Open tickets are excluded from resolution averages,
+and unfiltered top-N rankings can be noisy when categories have very few
+requests — which is why the high-volume queries use a 1,000-request threshold.
+The takeaway for the agency is to target high-volume housing and
+food-establishment workflows, staff intake around 10 a.m., and use flexible
+holiday-week capacity. Thank you — I'm happy to take questions about the design
+trade-offs."
 
 ---
 
@@ -311,16 +297,19 @@ questions about the design trade-offs."
 # From the nyc311-etl folder
 python -m pip install -r requirements.txt
 
-# Create local credentials file
-Copy-Item .env.example .env
-# Edit .env: optionally add NYC_APP_TOKEN and your local PostgreSQL values
+# Optional: override the local PostgreSQL defaults if needed
+$env:PGHOST="localhost"
+$env:PGPORT="5432"
+$env:PGDATABASE="postgres"
+$env:PGUSER="postgres"
+$env:PGPASSWORD="your-password"
 
 # Run all stages. Raw files are reused unless --force is supplied.
 python run_pipeline.py
 python run_pipeline.py --force   # re-download fresh API data
 
 # Run the 8 business queries
-psql -h localhost -U postgres -d nyc311 -f queries.sql
+psql -h localhost -U postgres -d postgres -f queries.sql
 ```
 
 You can also run stages separately:
@@ -337,13 +326,12 @@ option on Windows.
 
 **Expected outputs**
 
-* `data/raw/311_page_0001.json` … `311_page_0014.json`, `weather.json`
-* `data/clean/requests_clean.csv`, `weather_daily.csv`,
+* `data/raw/311_page_0001.json` … `311_page_0014.json`
+* `data/clean/requests_clean.csv`,
   `dim_agency.csv`, `dim_borough.csv`, `dim_complaint_type.csv`
 * `data/rejects/rejected_requests.csv`
 * `charts/01_avg_resolution_by_borough.png`,
-  `02_complaints_by_hour.png`, `03_daily_complaint_trend.png`,
-  `04_complaints_vs_max_temp.png`
+  `02_complaints_by_hour.png`, `03_daily_complaint_trend.png`
 
 **PostgreSQL load result from the actual run**
 
@@ -352,7 +340,6 @@ dim_agency                  15
 dim_borough                  6
 dim_complaint_type         934
 fact_requests          679,058
-fact_weather_daily          61
 ```
 
 The pipeline is idempotent for the fixed window: `load.py` drops and recreates
